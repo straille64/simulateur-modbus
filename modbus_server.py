@@ -20,9 +20,6 @@ from pymodbus.datastore import (
 )
 from pymodbus.server import ModbusTcpServer
 
-# Number of addresses allocated for each memory table.
-NUM_REGISTERS = 257
-
 
 class ModbusServerManager:
     """Manages a Modbus TCP server running in a dedicated background thread.
@@ -30,6 +27,9 @@ class ModbusServerManager:
     The server is strictly passive: it only responds to Modbus TCP requests
     from remote clients and keeps its internal data-store synchronised with
     the GUI through the get_*/set_* helper methods.
+
+    Configuration (unit_id, start_address, quantity) is applied at start()
+    time and persists until stop() resets the context.
     """
 
     def __init__(self):
@@ -42,20 +42,34 @@ class ModbusServerManager:
         self._loop: asyncio.AbstractEventLoop | None = None
         self.is_running: bool = False
 
+        # Default configuration
+        self._unit_id: int = 1
+        self._start_address: int = 0
+        self._quantity: int = 64
+
         self._create_context()
         self._setup_logging()
 
     # ── Initialisation ────────────────────────────────────────────────────────
 
     def _create_context(self) -> None:
-        """Build fresh Modbus data-store blocks and wrap them in a context."""
-        co = ModbusSequentialDataBlock(0, [False] * NUM_REGISTERS)  # Coils
-        di = ModbusSequentialDataBlock(0, [False] * NUM_REGISTERS)  # Discrete Inputs
-        hr = ModbusSequentialDataBlock(0, [0] * NUM_REGISTERS)      # Holding Registers
-        ir = ModbusSequentialDataBlock(0, [0] * NUM_REGISTERS)      # Input Registers
+        """Build fresh Modbus data-store blocks using the current configuration.
+
+        Allocates quantity+1 slots per table to compensate for pymodbus 3.12.x
+        internal address+1 offset, ensuring all addresses in
+        [start_address .. start_address+quantity-1] are accessible.
+        """
+        n = self._quantity + 1  # +1 for pymodbus address offset
+        addr = self._start_address
+
+        co = ModbusSequentialDataBlock(addr, [False] * n)  # Coils
+        di = ModbusSequentialDataBlock(addr, [False] * n)  # Discrete Inputs
+        hr = ModbusSequentialDataBlock(addr, [0] * n)      # Holding Registers
+        ir = ModbusSequentialDataBlock(addr, [0] * n)      # Input Registers
 
         device = ModbusDeviceContext(co=co, di=di, hr=hr, ir=ir)
-        self._context = ModbusServerContext(devices=device, single=True)
+        # single=False: only respond to requests addressed to self._unit_id.
+        self._context = ModbusServerContext(devices={self._unit_id: device}, single=False)
 
     def _setup_logging(self) -> None:
         """Attach a queue-based log handler to the pymodbus logger.
@@ -75,19 +89,39 @@ class ModbusServerManager:
 
     # ── Server lifecycle ──────────────────────────────────────────────────────
 
-    def start(self, host: str = '0.0.0.0', port: int = 502) -> None:
+    def start(
+        self,
+        host: str = '0.0.0.0',
+        port: int = 502,
+        unit_id: int = 1,
+        start_address: int = 0,
+        quantity: int = 64,
+    ) -> None:
         """Start the Modbus TCP server in a background daemon thread.
 
         Args:
-            host: IP address to listen on (default: all interfaces).
-            port: TCP port (default: 502; use 5020+ to avoid admin rights).
+            host:          IP address to listen on ('' or '0.0.0.0' = all interfaces).
+            port:          TCP port (use 5020+ to avoid admin rights on Windows).
+            unit_id:       Modbus slave identifier the server responds to (1..247).
+            start_address: First Modbus address in the data-store.
+            quantity:      Number of addresses in the data-store.
         """
         if self.is_running:
             return  # Prevent duplicate starts
+
+        # Apply new configuration and rebuild the data-store.
+        self._unit_id = unit_id
+        self._start_address = start_address
+        self._quantity = quantity
+        self._create_context()
+
+        # Use '' as alias for 0.0.0.0 (all interfaces) to avoid bind errors.
+        bind_host = host if host else '0.0.0.0'
+
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(
             target=self._run_loop,
-            args=(host, port),
+            args=(bind_host, port),
             daemon=True,  # Thread exits automatically when the main program ends.
         )
         self._thread.start()
@@ -127,45 +161,52 @@ class ModbusServerManager:
         # Reset the data-store so a subsequent start() begins with clean state.
         self._create_context()
 
+    # ── Internal context accessor ─────────────────────────────────────────────
+
+    @property
+    def _device(self):
+        """Return the ModbusDeviceContext for the configured unit ID."""
+        return self._context[self._unit_id]
+
     # ── Coils (function code 1) — Booleans, R/W ──────────────────────────────
 
     def get_coils(self, start: int, count: int) -> list:
         """Return *count* coil values starting at address *start*."""
-        return list(self._context[0x00].getValues(1, start, count))
+        return list(self._device.getValues(1, start, count))
 
     def set_coils(self, start: int, values: list) -> None:
         """Write boolean *values* into the coil table from address *start*."""
-        self._context[0x00].setValues(1, start, values)
+        self._device.setValues(1, start, values)
 
     # ── Discrete Inputs (function code 2) — Booleans, RO for clients ─────────
 
     def get_discrete_inputs(self, start: int, count: int) -> list:
         """Return *count* discrete-input values starting at address *start*."""
-        return list(self._context[0x00].getValues(2, start, count))
+        return list(self._device.getValues(2, start, count))
 
     def set_discrete_inputs(self, start: int, values: list) -> None:
         """Write boolean *values* into the discrete-input table (GUI only)."""
-        self._context[0x00].setValues(2, start, values)
+        self._device.setValues(2, start, values)
 
     # ── Holding Registers (function code 3) — 16-bit words, R/W ─────────────
 
     def get_holding_registers(self, start: int, count: int) -> list:
         """Return *count* holding-register values starting at address *start*."""
-        return list(self._context[0x00].getValues(3, start, count))
+        return list(self._device.getValues(3, start, count))
 
     def set_holding_registers(self, start: int, values: list) -> None:
         """Write 16-bit integer *values* into the holding-register table."""
-        self._context[0x00].setValues(3, start, values)
+        self._device.setValues(3, start, values)
 
     # ── Input Registers (function code 4) — 16-bit words, RO for clients ─────
 
     def get_input_registers(self, start: int, count: int) -> list:
         """Return *count* input-register values starting at address *start*."""
-        return list(self._context[0x00].getValues(4, start, count))
+        return list(self._device.getValues(4, start, count))
 
     def set_input_registers(self, start: int, values: list) -> None:
         """Write 16-bit integer *values* into the input-register table (GUI only)."""
-        self._context[0x00].setValues(4, start, values)
+        self._device.setValues(4, start, values)
 
 
 # ── Internal helper ───────────────────────────────────────────────────────────

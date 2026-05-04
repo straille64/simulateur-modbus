@@ -32,7 +32,8 @@ from data_manager import (
 )
 from modbus_server import ModbusServerManager
 
-NUM_DISPLAY = 64  # Rows visible per tab (addresses 0..NUM_DISPLAY-1)
+APP_VERSION = 'v1.1.0'
+
 FORMATS = ['UInt16', 'Int16', 'UInt32', 'Int32', 'Float32']
 ENDIANNESS_LABELS = ['BIG (ABCD)', 'LITTLE (DCBA)', 'BYTE_SWAP (BADC)', 'WORD_SWAP (CDAB)']
 ENDIANNESS_KEYS = ['BIG', 'LITTLE', 'BYTE_SWAP', 'WORD_SWAP']
@@ -43,20 +44,31 @@ ENDIANNESS_KEYS = ['BIG', 'LITTLE', 'BYTE_SWAP', 'WORD_SWAP']
 class BooleanTable(QWidget):
     """Editable table for Coils or Discrete Inputs."""
 
-    def __init__(self, read_only_label: str, server: ModbusServerManager, get_fn, set_fn):
+    def __init__(
+        self,
+        read_only_label: str,
+        server: ModbusServerManager,
+        get_fn,
+        set_fn,
+        start_address: int = 0,
+        quantity: int = 64,
+    ):
         super().__init__()
         self._server = server
         self._get_fn = get_fn
         self._set_fn = set_fn
+        self._start_address = start_address
+        self._quantity = quantity
 
         layout = QVBoxLayout(self)
-        self._table = QTableWidget(NUM_DISPLAY, 3)
+        self._table = QTableWidget(quantity, 3)
         self._table.setHorizontalHeaderLabels(['Adresse (hex)', 'Valeur', 'Accès Modbus'])
         self._table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self._table.setEditTriggers(QTableWidget.NoEditTriggers)
 
-        for row in range(NUM_DISPLAY):
-            addr = QTableWidgetItem(f'0x{row:04X}  ({row})')
+        for row in range(quantity):
+            actual = start_address + row
+            addr = QTableWidgetItem(f'0x{actual:04X}  ({actual})')
             addr.setFlags(Qt.ItemIsEnabled)
             self._table.setItem(row, 0, addr)
 
@@ -72,12 +84,12 @@ class BooleanTable(QWidget):
 
     def _on_toggle(self, row: int, state: int):
         if self._server.is_running:
-            self._set_fn(row, [bool(state)])
+            self._set_fn(self._start_address + row, [bool(state)])
 
     def refresh(self):
         if not self._server.is_running:
             return
-        values = self._get_fn(0, NUM_DISPLAY)
+        values = self._get_fn(self._start_address, self._quantity)
         for row, val in enumerate(values):
             chk = self._table.cellWidget(row, 1)
             if chk:
@@ -132,22 +144,33 @@ class BitDialog(QDialog):
 class RegisterTable(QWidget):
     """Editable table for Input or Holding Registers with multi-format display."""
 
-    def __init__(self, server: ModbusServerManager, get_fn, set_fn, main_window):
+    def __init__(
+        self,
+        server: ModbusServerManager,
+        get_fn,
+        set_fn,
+        main_window,
+        start_address: int = 0,
+        quantity: int = 64,
+    ):
         super().__init__()
         self._server = server
         self._get_fn = get_fn
         self._set_fn = set_fn
         self._win = main_window
-        self._formats = ['UInt16'] * NUM_DISPLAY
+        self._start_address = start_address
+        self._quantity = quantity
+        self._formats = ['UInt16'] * quantity
 
         layout = QVBoxLayout(self)
-        self._table = QTableWidget(NUM_DISPLAY, 5)
+        self._table = QTableWidget(quantity, 5)
         self._table.setHorizontalHeaderLabels(['Adresse', 'Hex', 'Valeur brute (WORD)', 'Format', 'Valeur interprétée'])
         self._table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self._table.setEditTriggers(QTableWidget.DoubleClicked)
 
-        for row in range(NUM_DISPLAY):
-            addr = QTableWidgetItem(f'0x{row:04X}  ({row})')
+        for row in range(quantity):
+            actual = start_address + row
+            addr = QTableWidgetItem(f'0x{actual:04X}  ({actual})')
             addr.setFlags(Qt.ItemIsEnabled)
             self._table.setItem(row, 0, addr)
 
@@ -174,8 +197,7 @@ class RegisterTable(QWidget):
     def _on_format_changed(self, row: int, fmt: str):
         self._formats[row] = fmt
         if self._server.is_running:
-            count = 2
-            words = self._get_fn(row, count)
+            words = self._get_fn(self._start_address + row, 2)
             self._refresh_row(row, words)
 
     def _on_item_changed(self, item: QTableWidgetItem):
@@ -190,20 +212,21 @@ class RegisterTable(QWidget):
             pass
 
     def _write_value(self, row: int, fmt: str, text: str):
+        actual = self._start_address + row
         en = self._win.endianness
         if fmt == 'UInt16':
-            self._set_fn(row, [encode_uint16(int(text))])
+            self._set_fn(actual, [encode_uint16(int(text))])
         elif fmt == 'Int16':
-            self._set_fn(row, [encode_int16(int(text))])
+            self._set_fn(actual, [encode_int16(int(text))])
         elif fmt == 'Int32':
             w0, w1 = encode_int32(int(text), en)
-            self._set_fn(row, [w0, w1])
+            self._set_fn(actual, [w0, w1])
         elif fmt == 'UInt32':
             w0, w1 = encode_uint32(int(text), en)
-            self._set_fn(row, [w0, w1])
+            self._set_fn(actual, [w0, w1])
         elif fmt == 'Float32':
             w0, w1 = encode_float32(float(text), en)
-            self._set_fn(row, [w0, w1])
+            self._set_fn(actual, [w0, w1])
 
     def _refresh_row(self, row: int, words: list):
         if not words:
@@ -242,20 +265,22 @@ class RegisterTable(QWidget):
     def refresh(self):
         if not self._server.is_running:
             return
-        all_words = self._get_fn(0, NUM_DISPLAY + 1)  # +1 for 32-bit lookahead at last row
-        for row in range(NUM_DISPLAY):
+        # +1 for 32-bit lookahead at last row (always within datastore bounds)
+        all_words = self._get_fn(self._start_address, self._quantity + 1)
+        for row in range(self._quantity):
             self._refresh_row(row, all_words[row:row + 2])
 
     def _show_context_menu(self, pos):
         row = self._table.rowAt(pos.y())
         if row < 0:
             return
+        actual = self._start_address + row
         menu = QMenu(self)
-        action = menu.addAction(f'Voir les bits — adresse {row}')
+        action = menu.addAction(f'Voir les bits — adresse {actual}')
         if menu.exec_(self._table.viewport().mapToGlobal(pos)) == action:
-            words = self._get_fn(row, 1) if self._server.is_running else [0]
+            words = self._get_fn(actual, 1) if self._server.is_running else [0]
             word = words[0] if words else 0
-            dlg = BitDialog(row, word, self._set_fn, self)
+            dlg = BitDialog(actual, word, self._set_fn, self)
             dlg.exec_()
 
 
@@ -266,8 +291,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self._server = server
         self.endianness = 'BIG'
-        self.setWindowTitle('Simulateur Modbus TCP/IP')
-        self.resize(1300, 820)
+        self.setWindowTitle(f'Simulateur Modbus TCP/IP  —  {APP_VERSION}')
+        self.resize(1300, 860)
         self._build_ui()
 
         self._refresh_timer = QTimer()
@@ -279,6 +304,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
         root.addWidget(self._build_network_bar())
+        root.addWidget(self._build_config_bar())
         root.addWidget(self._build_tabs())
         root.addWidget(self._build_log_pane())
 
@@ -301,7 +327,7 @@ class MainWindow(QMainWindow):
         self._start_btn.clicked.connect(self._toggle_server)
         row.addWidget(self._start_btn)
 
-        row.addSpacing(30)
+        row.addSpacing(20)
         row.addWidget(QLabel('Endianness (32 bits) :'))
         self._endian_combo = QComboBox()
         self._endian_combo.addItems(ENDIANNESS_LABELS)
@@ -309,38 +335,78 @@ class MainWindow(QMainWindow):
             lambda i: setattr(self, 'endianness', ENDIANNESS_KEYS[i])
         )
         row.addWidget(self._endian_combo)
+
+        row.addStretch()
+        version_lbl = QLabel(APP_VERSION)
+        version_lbl.setStyleSheet('color: gray; font-size: 10px;')
+        row.addWidget(version_lbl)
+        return group
+
+    def _build_config_bar(self):
+        group = QGroupBox('Configuration du serveur (avant démarrage)')
+        row = QHBoxLayout(group)
+
+        row.addWidget(QLabel('ID Esclave (Unit ID) :'))
+        self._unit_id_edit = QLineEdit('1')
+        self._unit_id_edit.setFixedWidth(50)
+        row.addWidget(self._unit_id_edit)
+
+        row.addSpacing(20)
+        row.addWidget(QLabel('Adresse début :'))
+        self._start_addr_edit = QLineEdit('0')
+        self._start_addr_edit.setFixedWidth(70)
+        row.addWidget(self._start_addr_edit)
+
+        row.addSpacing(10)
+        row.addWidget(QLabel('Quantité :'))
+        self._quantity_edit = QLineEdit('64')
+        self._quantity_edit.setFixedWidth(70)
+        row.addWidget(self._quantity_edit)
+
+        row.addSpacing(10)
+        row.addWidget(QLabel('(ex: début=0, quantité=100 → adresses 0..99)'))
         row.addStretch()
         return group
 
     def _build_tabs(self):
         self._tabs = QTabWidget()
+        self._rebuild_tabs(start_address=0, quantity=64)
+        return self._tabs
+
+    def _rebuild_tabs(self, start_address: int, quantity: int):
+        """Recreate all four memory tables with the given address range."""
+        current_idx = self._tabs.currentIndex() if self._tabs.count() else 0
+        while self._tabs.count():
+            self._tabs.removeTab(0)
 
         self._coils_tab = BooleanTable(
             'R/W', self._server,
             self._server.get_coils, self._server.set_coils,
+            start_address, quantity,
         )
         self._di_tab = BooleanTable(
             'R seule (client)', self._server,
             self._server.get_discrete_inputs, self._server.set_discrete_inputs,
+            start_address, quantity,
         )
         self._ir_tab = RegisterTable(
             self._server,
             self._server.get_input_registers,
             self._server.set_input_registers,
-            self,
+            self, start_address, quantity,
         )
         self._hr_tab = RegisterTable(
             self._server,
             self._server.get_holding_registers,
             self._server.set_holding_registers,
-            self,
+            self, start_address, quantity,
         )
 
         self._tabs.addTab(self._coils_tab, 'Coils (0x)')
         self._tabs.addTab(self._di_tab, 'Discrete Inputs (1x)')
         self._tabs.addTab(self._ir_tab, 'Input Registers (3x)')
         self._tabs.addTab(self._hr_tab, 'Holding Registers (4x)')
-        return self._tabs
+        self._tabs.setCurrentIndex(max(0, min(current_idx, 3)))
 
     def _build_log_pane(self):
         group = QGroupBox('Logs serveur')
@@ -359,15 +425,30 @@ class MainWindow(QMainWindow):
             self._start_btn.setText('Arrêt…')
             threading.Thread(target=self._do_stop, daemon=True).start()
         else:
-            host = self._ip_edit.text().strip()
+            host = self._ip_edit.text().strip() or '0.0.0.0'
             try:
                 port = int(self._port_edit.text().strip())
+                unit_id = int(self._unit_id_edit.text().strip())
+                start_address = int(self._start_addr_edit.text().strip())
+                quantity = int(self._quantity_edit.text().strip())
             except ValueError:
-                self._log('Port invalide.')
+                self._log('Configuration invalide — vérifiez les champs numériques.')
                 return
-            self._server.start(host, port)
+            if not (1 <= unit_id <= 247):
+                self._log('Unit ID invalide (1..247).')
+                return
+            if not (1 <= quantity <= 65535):
+                self._log('Quantité invalide (1..65535).')
+                return
+
+            self._rebuild_tabs(start_address, quantity)
+            self._server.start(host, port, unit_id=unit_id, start_address=start_address, quantity=quantity)
             self._start_btn.setText('Arrêter')
-            self._log(f'Serveur démarré sur {host}:{port}')
+            self._log(
+                f'Serveur démarré sur {host}:{port} | '
+                f'Unit ID={unit_id} | '
+                f'Adresses {start_address}..{start_address + quantity - 1}'
+            )
 
     def _do_stop(self):
         self._server.stop()
