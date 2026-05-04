@@ -104,3 +104,10 @@ class TestUInt16:
         from data_manager import encode_uint16, decode_uint16
         assert encode_uint16(0) == 0
         assert decode_uint16(0) == 0
+
+    def test_out_of_range_raises(self):
+        from data_manager import encode_uint16
+        with pytest.raises(ValueError):
+            encode_uint16(65536)
+        with pytest.raises(ValueError):
+            encode_uint16(-1)
