@@ -1,10 +1,8 @@
 import struct
-import sys
 
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import (
-    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -30,7 +28,7 @@ from data_manager import (
     decode_float32, decode_int16, decode_int32, decode_uint16, decode_uint32,
     encode_float32, encode_int16, encode_int32, encode_uint16, encode_uint32,
 )
-from modbus_server import ModbusServerManager, NUM_REGISTERS
+from modbus_server import ModbusServerManager
 
 NUM_DISPLAY = 64  # Rows visible per tab (addresses 0..NUM_DISPLAY-1)
 FORMATS = ['UInt16', 'Int16', 'UInt32', 'Int32', 'Float32']
@@ -174,7 +172,7 @@ class RegisterTable(QWidget):
     def _on_format_changed(self, row: int, fmt: str):
         self._formats[row] = fmt
         if self._server.is_running:
-            count = min(2, NUM_DISPLAY - row)
+            count = 2
             words = self._get_fn(row, count)
             self._refresh_row(row, words)
 
@@ -213,29 +211,31 @@ class RegisterTable(QWidget):
         en = self._win.endianness
 
         self._table.blockSignals(True)
-        self._table.item(row, 1).setText(f'0x{w0:04X}')
-        self._table.item(row, 2).setText(str(w0))
-
         try:
-            if fmt == 'UInt16':
-                interpreted = str(decode_uint16(w0))
-            elif fmt == 'Int16':
-                interpreted = str(decode_int16(w0))
-            elif fmt in ('Int32', 'UInt32', 'Float32') and len(words) >= 2:
-                w1 = words[1] & 0xFFFF
-                if fmt == 'Int32':
-                    interpreted = str(decode_int32(w0, w1, en))
-                elif fmt == 'UInt32':
-                    interpreted = str(decode_uint32(w0, w1, en))
-                else:
-                    interpreted = f'{decode_float32(w0, w1, en):.6g}'
-            else:
-                interpreted = '—'
-        except Exception:
-            interpreted = 'ERR'
+            self._table.item(row, 1).setText(f'0x{w0:04X}')
+            self._table.item(row, 2).setText(str(w0))
 
-        self._table.item(row, 4).setText(interpreted)
-        self._table.blockSignals(False)
+            try:
+                if fmt == 'UInt16':
+                    interpreted = str(decode_uint16(w0))
+                elif fmt == 'Int16':
+                    interpreted = str(decode_int16(w0))
+                elif fmt in ('Int32', 'UInt32', 'Float32') and len(words) >= 2:
+                    w1 = words[1] & 0xFFFF
+                    if fmt == 'Int32':
+                        interpreted = str(decode_int32(w0, w1, en))
+                    elif fmt == 'UInt32':
+                        interpreted = str(decode_uint32(w0, w1, en))
+                    else:
+                        interpreted = f'{decode_float32(w0, w1, en):.6g}'
+                else:
+                    interpreted = '—'
+            except Exception:
+                interpreted = 'ERR'
+
+            self._table.item(row, 4).setText(interpreted)
+        finally:
+            self._table.blockSignals(False)
 
     def refresh(self):
         if not self._server.is_running:
@@ -375,10 +375,11 @@ class MainWindow(QMainWindow):
         self._drain_log_queue()
 
     def _drain_log_queue(self):
-        while not self._server.log_queue.empty():
+        import queue as _queue
+        while True:
             try:
                 self._log(self._server.log_queue.get_nowait())
-            except Exception:
+            except _queue.Empty:
                 break
 
     def _log(self, message: str):
