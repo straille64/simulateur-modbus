@@ -21,7 +21,7 @@ from pymodbus.datastore import (
 from pymodbus.server import ModbusTcpServer
 
 # Number of addresses allocated for each memory table.
-NUM_REGISTERS = 256
+NUM_REGISTERS = 257
 
 
 class ModbusServerManager:
@@ -60,16 +60,18 @@ class ModbusServerManager:
     def _setup_logging(self) -> None:
         """Attach a queue-based log handler to the pymodbus logger.
 
-        Guards against adding duplicate handlers if start() is called more
-        than once on the same manager instance.
+        Replaces any existing _QueueLogHandler so that a new instance of
+        ModbusServerManager always has its own queue connected, even when
+        multiple instances are created in the same process.
         """
         handler = _QueueLogHandler(self.log_queue)
         handler.setFormatter(logging.Formatter('[%(levelname)s] %(message)s'))
 
         logger = logging.getLogger('pymodbus')
-        if not any(isinstance(h, _QueueLogHandler) for h in logger.handlers):
-            logger.addHandler(handler)
-            logger.setLevel(logging.INFO)
+        # Remove any existing QueueLogHandler before adding the new one
+        logger.handlers = [h for h in logger.handlers if not isinstance(h, _QueueLogHandler)]
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
 
     # ── Server lifecycle ──────────────────────────────────────────────────────
 
@@ -80,6 +82,8 @@ class ModbusServerManager:
             host: IP address to listen on (default: all interfaces).
             port: TCP port (default: 502; use 5020+ to avoid admin rights).
         """
+        if self.is_running:
+            return  # Prevent duplicate starts
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(
             target=self._run_loop,
@@ -103,9 +107,11 @@ class ModbusServerManager:
         await self._server.serve_forever()
 
     def stop(self) -> None:
-        """Gracefully shut down the server and reset the data-store.
+        """Stop the Modbus TCP server and reset the data-store to zeros.
 
         After calling stop() the manager can be restarted via start().
+        Note: the data-store is cleared (reset to zeros/False) on every stop
+        so that a subsequent start() always begins with clean state.
         """
         if self._server and self._loop and self._loop.is_running():
             future = asyncio.run_coroutine_threadsafe(
