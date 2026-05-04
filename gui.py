@@ -1,4 +1,6 @@
+import queue as _queue
 import struct
+import threading
 
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QFont
@@ -240,7 +242,7 @@ class RegisterTable(QWidget):
     def refresh(self):
         if not self._server.is_running:
             return
-        all_words = self._get_fn(0, NUM_DISPLAY)
+        all_words = self._get_fn(0, NUM_DISPLAY + 1)  # +1 for 32-bit lookahead at last row
         for row in range(NUM_DISPLAY):
             self._refresh_row(row, all_words[row:row + 2])
 
@@ -353,9 +355,9 @@ class MainWindow(QMainWindow):
 
     def _toggle_server(self):
         if self._server.is_running:
-            self._server.stop()
-            self._start_btn.setText('Démarrer')
-            self._log('Serveur arrêté.')
+            self._start_btn.setEnabled(False)
+            self._start_btn.setText('Arrêt…')
+            threading.Thread(target=self._do_stop, daemon=True).start()
         else:
             host = self._ip_edit.text().strip()
             try:
@@ -367,6 +369,15 @@ class MainWindow(QMainWindow):
             self._start_btn.setText('Arrêter')
             self._log(f'Serveur démarré sur {host}:{port}')
 
+    def _do_stop(self):
+        self._server.stop()
+        QTimer.singleShot(0, self._on_stopped)
+
+    def _on_stopped(self):
+        self._start_btn.setText('Démarrer')
+        self._start_btn.setEnabled(True)
+        self._log('Serveur arrêté.')
+
     def _refresh_all(self):
         self._coils_tab.refresh()
         self._di_tab.refresh()
@@ -375,7 +386,6 @@ class MainWindow(QMainWindow):
         self._drain_log_queue()
 
     def _drain_log_queue(self):
-        import queue as _queue
         while True:
             try:
                 self._log(self._server.log_queue.get_nowait())
