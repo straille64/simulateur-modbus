@@ -32,7 +32,7 @@ from data_manager import (
 )
 from modbus_server import ModbusServerManager
 
-APP_VERSION = 'v1.1.0'
+APP_VERSION = 'v1.2.0'
 
 FORMATS = ['UInt16', 'Int16', 'UInt32', 'Int32', 'Float32']
 ENDIANNESS_LABELS = ['BIG (ABCD)', 'LITTLE (DCBA)', 'BYTE_SWAP (BADC)', 'WORD_SWAP (CDAB)']

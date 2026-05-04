@@ -1,5 +1,17 @@
 # Journal de bord — Simulateur Modbus TCP/IP
 
+## v1.2.0 — 2026-05-04
+
+### Corrections de bugs
+- **Crash "ExcCodes not iterable"** : `getValues()` de pymodbus retournait un objet `ExcCodes` (erreur out-of-bounds) au lieu d'une liste quand la GUI demandait un registre hors plage. Toutes les méthodes `get_*` passent désormais par `_safe_read()`, qui intercepte l'erreur et retourne une liste de zéros de la taille attendue.
+- **Allocation datastore insuffisante** : Le bloc `ModbusSequentialDataBlock` était alloué avec `quantity+1` slots. La lecture 32 bits (lookahead d'un mot) sur la dernière adresse configurée sortait des limites. L'allocation passe à `quantity+2` pour absorber ce cas.
+
+### Fichiers modifiés
+- `modbus_server.py` : Ajout de `_safe_read()`. `_create_context()` alloue `quantity+2` slots. Toutes les méthodes `get_*` utilisent `_safe_read()`.
+- `gui.py` : Version incrémentée à `v1.2.0`.
+
+---
+
 ## v1.1.0 — 2026-05-04
 
 ### Nouveautés

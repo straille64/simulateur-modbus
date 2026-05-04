@@ -55,11 +55,11 @@ class ModbusServerManager:
     def _create_context(self) -> None:
         """Build fresh Modbus data-store blocks using the current configuration.
 
-        Allocates quantity+1 slots per table to compensate for pymodbus 3.12.x
-        internal address+1 offset, ensuring all addresses in
-        [start_address .. start_address+quantity-1] are accessible.
+        Allocates quantity+2 slots per table: +1 for pymodbus 3.12.x internal
+        address offset, +1 extra so a 32-bit read at the last configured address
+        can fetch two consecutive words without going out of bounds.
         """
-        n = self._quantity + 1  # +1 for pymodbus address offset
+        n = self._quantity + 2  # +1 pymodbus offset, +1 32-bit lookahead guard
         addr = self._start_address
 
         co = ModbusSequentialDataBlock(addr, [False] * n)  # Coils
@@ -168,11 +168,27 @@ class ModbusServerManager:
         """Return the ModbusDeviceContext for the configured unit ID."""
         return self._context[self._unit_id]
 
+    def _safe_read(self, fc: int, start: int, count: int, default) -> list:
+        """Read *count* values from function-code table *fc*, returning a safe list.
+
+        If pymodbus returns an ExcCodes error (out-of-bounds or other fault)
+        instead of an iterable, fall back to a list of *default* values so the
+        GUI never receives a non-iterable and crashes.
+        """
+        try:
+            result = self._device.getValues(fc, start, count)
+            values = list(result)
+            if len(values) == count:
+                return values
+        except TypeError:
+            pass
+        return [default] * count
+
     # ── Coils (function code 1) — Booleans, R/W ──────────────────────────────
 
     def get_coils(self, start: int, count: int) -> list:
         """Return *count* coil values starting at address *start*."""
-        return list(self._device.getValues(1, start, count))
+        return self._safe_read(1, start, count, False)
 
     def set_coils(self, start: int, values: list) -> None:
         """Write boolean *values* into the coil table from address *start*."""
@@ -182,7 +198,7 @@ class ModbusServerManager:
 
     def get_discrete_inputs(self, start: int, count: int) -> list:
         """Return *count* discrete-input values starting at address *start*."""
-        return list(self._device.getValues(2, start, count))
+        return self._safe_read(2, start, count, False)
 
     def set_discrete_inputs(self, start: int, values: list) -> None:
         """Write boolean *values* into the discrete-input table (GUI only)."""
@@ -192,7 +208,7 @@ class ModbusServerManager:
 
     def get_holding_registers(self, start: int, count: int) -> list:
         """Return *count* holding-register values starting at address *start*."""
-        return list(self._device.getValues(3, start, count))
+        return self._safe_read(3, start, count, 0)
 
     def set_holding_registers(self, start: int, values: list) -> None:
         """Write 16-bit integer *values* into the holding-register table."""
@@ -202,7 +218,7 @@ class ModbusServerManager:
 
     def get_input_registers(self, start: int, count: int) -> list:
         """Return *count* input-register values starting at address *start*."""
-        return list(self._device.getValues(4, start, count))
+        return self._safe_read(4, start, count, 0)
 
     def set_input_registers(self, start: int, values: list) -> None:
         """Write 16-bit integer *values* into the input-register table (GUI only)."""
